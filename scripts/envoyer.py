@@ -284,6 +284,9 @@ def destinataires(d1: D1, campagne: dict, n: int) -> list[dict]:
     zone = json.loads(campagne["zone"] or "{}")
     categories = [c for c in json.loads(campagne["categories"] or "[]") if RE_CATEGORIE.match(c)]
     conditions = ["m.statut = 'valide'", "e.actif = 1", f"e.cible = {sql_texte(campagne['cible'])}",
+                  # Adresse vérifiée par Reoon (verifier_emails.py) : existante ou générique existante
+                  "EXISTS (SELECT 1 FROM verifications w WHERE w.email = m.email "
+                  "AND w.resultat IN ('safe', 'role_account'))",
                   "NOT EXISTS (SELECT 1 FROM envois v WHERE v.email = m.email)"]
     if not campagne["nominatifs"]:
         conditions.append("m.type = 'generique'")
