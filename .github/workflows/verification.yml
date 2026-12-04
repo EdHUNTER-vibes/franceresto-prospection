@@ -12,12 +12,9 @@ on:
         type: choice
         options: ["oui", "non"]
         default: "oui"
-      cibles:
-        description: "Cibles, dans l'ordre (chr, annuaire)"
-        default: "chr,annuaire"
-      types:
-        description: "Types d'adresse, dans l'ordre (generique, nominatif)"
-        default: "generique,nominatif"
+      ordre:
+        description: "Ordre de vérification (cible:type, séparés par des virgules)"
+        default: "chr:nominatif,annuaire:generique,annuaire:nominatif,chr:generique"
       max:
         description: "Nombre d'adresses au plus (vide : selon les crédits restants)"
         default: ""
@@ -41,8 +38,7 @@ jobs:
       D1_DATABASE_ID: 73f04a92-a485-4f65-8fae-0eebc15b850b
       REOON_API_KEY: ${{ secrets.VERIFICATION_API_KEY }}
       APERCU: ${{ inputs.apercu }}
-      CIBLES: ${{ inputs.cibles }}
-      TYPES: ${{ inputs.types }}
+      ORDRE: ${{ inputs.ordre }}
       MAX: ${{ inputs.max }}
       DUREE_MAX: "330"
       RESUME: ${{ github.workspace }}/resume.json

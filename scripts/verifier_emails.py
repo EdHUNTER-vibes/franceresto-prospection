@@ -6,15 +6,15 @@ Les autres résultats (invalid, disabled, catch_all, inbox_full, disposable, spa
 reçoivent rien. Aucun e-mail n'est envoyé par ce script.
 
 Adresses vérifiées : statut « valide », établissement actif, jamais contactées, pas exclues (empreinte),
-jamais vérifiées (ou « unknown » / « inbox_full » de plus de 14 jours, revérifiables), dans l'ordre :
-établissements génériques, établissements nominatives, pros génériques, pros nominatives, limitées par
-CIBLES / TYPES et par les crédits restants (MAX en plus si donné).
+jamais vérifiées (ou « unknown » / « inbox_full » de plus de 14 jours, revérifiables), dans l'ordre
+d'ORDRE (par défaut : établissements nominatives, pros génériques, pros nominatives, établissements
+génériques), limitées par les crédits restants (MAX en plus si donné).
 
 Reprise : l'identifiant de la tâche Reoon est inscrit au journal de D1 dès sa création. Un lancement
 suivant reprend la tâche non enregistrée au lieu d'en payer une nouvelle (workflow coupé, quota D1…).
 
 Variables : REOON_API_KEY (VERIFICATION_API_KEY dans GitHub), celles de D1 (D1_TEST pour les essais),
-CIBLES (chr,annuaire), TYPES (generique,nominatif), MAX, APERCU=oui (compte seulement, aucun crédit),
+ORDRE (cible:type, …), MAX, APERCU=oui (compte seulement, aucun crédit),
 DUREE_MAX (minutes d'attente des résultats, 330), REOON_URL (essais), RESUME.
 """
 
@@ -73,25 +73,36 @@ def tache_en_cours(d1: D1) -> str | None:
     return None
 
 
-def candidats(d1: D1, cibles: list[str], types: list[str]) -> list[str]:
+ORDRE = "chr:nominatif,annuaire:generique,annuaire:nominatif,chr:generique"
+
+
+def ordre(texte: str) -> list[tuple[str, str]]:
+    paires = []
+    for p in texte.split(","):
+        cible, _, type_ = p.strip().partition(":")
+        if cible in ("chr", "annuaire") and type_ in ("generique", "nominatif") and (cible, type_) not in paires:
+            paires.append((cible, type_))
+    return paires
+
+
+def candidats(d1: D1, paires: list[tuple[str, str]]) -> list[str]:
     exclues = {l["email_hash"] for l in d1.requete("SELECT DISTINCT email_hash FROM exclusions")}
     limite = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 14 * 86400))
     resultat, vus = [], set()
-    for cible in cibles:
-        for type_ in types:
-            lignes = d1.requete(
-                f"""SELECT DISTINCT m.email FROM emails m
-                    JOIN email_sources s ON s.email = m.email JOIN etablissements e ON e.siret = s.siret
-                    WHERE m.statut = 'valide' AND e.actif = 1 AND e.cible = ? AND m.type = ?
-                      AND NOT EXISTS (SELECT 1 FROM envois v WHERE v.email = m.email)
-                      AND NOT EXISTS (SELECT 1 FROM verifications w WHERE w.email = m.email
-                                      AND NOT (w.resultat IN {A_REVOIR} AND w.verifie_le < ?))
-                    ORDER BY m.email""", [cible, type_, limite])
-            for l in lignes:
-                e = l["email"]
-                if e not in vus and hashlib.sha256(e.encode()).hexdigest() not in exclues:
-                    vus.add(e)
-                    resultat.append(e)
+    for cible, type_ in paires:
+        lignes = d1.requete(
+            f"""SELECT DISTINCT m.email FROM emails m
+                JOIN email_sources s ON s.email = m.email JOIN etablissements e ON e.siret = s.siret
+                WHERE m.statut = 'valide' AND e.actif = 1 AND e.cible = ? AND m.type = ?
+                  AND NOT EXISTS (SELECT 1 FROM envois v WHERE v.email = m.email)
+                  AND NOT EXISTS (SELECT 1 FROM verifications w WHERE w.email = m.email
+                                  AND NOT (w.resultat IN {A_REVOIR} AND w.verifie_le < ?))
+                ORDER BY m.email""", [cible, type_, limite])
+        for l in lignes:
+            e = l["email"]
+            if e not in vus and hashlib.sha256(e.encode()).hexdigest() not in exclues:
+                vus.add(e)
+                resultat.append(e)
     return resultat
 
 
@@ -122,17 +133,15 @@ def principal():
     d1 = Fichier(os.environ["D1_TEST"]) if os.environ.get("D1_TEST") else D1()
     cle = os.environ.get("REOON_API_KEY", "")
     apercu = os.environ.get("APERCU", "non") == "oui"
-    cibles = [c.strip() for c in os.environ.get("CIBLES", "chr,annuaire").split(",") if c.strip() in ("chr", "annuaire")]
-    types = [t.strip() for t in os.environ.get("TYPES", "generique,nominatif").split(",")
-             if t.strip() in ("generique", "nominatif")]
-    resume = {"cibles": cibles, "types": types}
+    paires = ordre(os.environ.get("ORDRE") or ORDRE)
+    resume = {"ordre": [f"{c}:{t}" for c, t in paires]}
 
     task_id = tache_en_cours(d1)
     if task_id:
         resume["reprise"] = task_id
         print(f"Reprise de la tâche {task_id} (résultats pas encore enregistrés)")
     else:
-        liste = candidats(d1, cibles, types)
+        liste = candidats(d1, paires)
         resume["a_verifier"] = len(liste)
         if not cle:
             raise SystemExit("REOON_API_KEY manquant")
