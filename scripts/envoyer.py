@@ -28,6 +28,7 @@ import html
 import json
 import math
 import os
+import random
 import re
 import sys
 import time
@@ -307,11 +308,22 @@ def destinataires(d1: D1, campagne: dict, n: int) -> list[dict]:
                                                 for c in categories) + ")")
         else:
             conditions.append(f"e.categorie IN ({', '.join(sql_texte(c) for c in categories)})")
-    lignes = d1.requete(
-        f"""SELECT m.email, e.siret, e.nom, e.commune, e.departement, e.categorie, e.specialites, e.lat, e.lon,
-                   s.source, s.url
-            FROM emails m JOIN email_sources s ON s.email = m.email JOIN etablissements e ON e.siret = s.siret
-            WHERE {' AND '.join(conditions)} ORDER BY random() LIMIT {int(n) * 4}""")
+    # Tirage au hasard sans trier toute la cible (l'ancien ORDER BY random() lisait tous les établissements
+    # à chaque passage et épuisait le quota de lectures de D1) : lecture dans l'ordre des SIRET à partir
+    # d'un SIRET tiré au hasard, qui s'arrête dès que assez de lignes sont trouvées ; si la fin de la
+    # liste n'en donne pas assez, on complète depuis le début.
+    # shortcut: les SIRET voisins se suivent (même groupe) et ceux qui suivent un grand vide sont plus
+    # souvent tirés ; sans effet pour 1 à 3 envois par passage, à revoir si la cible devient très petite.
+    def lire(seuil: str, limite: int) -> list[dict]:
+        return d1.requete(
+            f"""SELECT m.email, e.siret, e.nom, e.commune, e.departement, e.categorie, e.specialites, e.lat, e.lon,
+                       s.source, s.url
+                FROM email_sources s JOIN etablissements e ON e.siret = s.siret JOIN emails m ON m.email = s.email
+                WHERE s.siret >= ? AND {' AND '.join(conditions)} ORDER BY s.siret LIMIT {int(limite)}""", [seuil])
+    voulues = int(n) * 4
+    lignes = lire(f"{random.randrange(10 ** 14):014d}", voulues)
+    if len(lignes) < voulues:
+        lignes += lire("", voulues - len(lignes))
     if centre:
         def distance(l):
             if l["lat"] is None:
