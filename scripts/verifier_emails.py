@@ -80,7 +80,7 @@ def ordre(texte: str) -> list[tuple[str, str]]:
     paires = []
     for p in texte.split(","):
         cible, _, type_ = p.strip().partition(":")
-        if cible in ("chr", "annuaire") and type_ in ("generique", "nominatif") and (cible, type_) not in paires:
+        if cible in ("chr", "annuaire", "agence") and type_ in ("generique", "nominatif") and (cible, type_) not in paires:
             paires.append((cible, type_))
     return paires
 

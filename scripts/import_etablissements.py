@@ -36,13 +36,17 @@ CATEGORIES = {
     "56.21Z": "traiteur",
     "56.30Z": "bar",
 }
+# Agences immobilières (cible « agence ») : une catégorie par groupe de contacts, pour que le ciblage d'une
+# campagne les choisisse comme les autres catégories ; « _fonds » est ajouté par lire_sites.py quand le site
+# de l'agence parle de fonds de commerce.
+NAF_AGENCES = "68.31Z"
 OSM_LIEUX = {
     "amenity": {"restaurant", "fast_food", "cafe", "bar", "pub", "biergarten", "food_court", "ice_cream"},
     "tourism": {"hotel", "motel", "guest_house"},
     "craft": {"caterer"},
     "shop": {"catering"},
 }
-def lire_sirene(departements: list[str]) -> list[dict]:
+def lire_sirene(departements: list[str], cible: str = "chr", individuels: bool = False) -> list[dict]:
     con = duckdb.connect()
     if os.environ["SIRENE_ETAB"].startswith("http"):
         # Lecture à distance des seules colonnes utiles (le téléchargement complet, 3 Go, est
@@ -50,7 +54,10 @@ def lire_sirene(departements: list[str]) -> list[dict]:
         con.execute("INSTALL httpfs; LOAD httpfs; SET http_retries = 10; SET http_retry_wait_ms = 2000; "
                     "SET http_timeout = 120000")
     filtre_dep = " OR ".join(f"e.codeCommuneEtablissement LIKE '{d}%'" for d in departements)
-    nafs = ", ".join(f"'{n}'" for n in CATEGORIES)
+    nafs = f"'{NAF_AGENCES}'" if cible == "agence" else ", ".join(f"'{n}'" for n in CATEGORIES)
+    # Agences : sociétés d'abord, entrepreneurs individuels (catégorie juridique 1…) dans un passage à part
+    filtre_ei = (f"AND (cast(u.categorieJuridiqueUniteLegale AS VARCHAR) LIKE '1%') = {'true' if individuels else 'false'}"
+                 if cible == "agence" else "")
     lignes = con.execute(f"""
         SELECT e.siret, e.siren, e.activitePrincipaleEtablissement AS naf,
                coalesce(nullif(trim(e.enseigne1Etablissement), ''),
@@ -71,6 +78,7 @@ def lire_sirene(departements: list[str]) -> list[dict]:
           AND e.activitePrincipaleEtablissement IN ({nafs})
           AND e.statutDiffusionEtablissement = 'O'
           AND u.statutDiffusionUniteLegale = 'O'
+          {filtre_ei}
           AND ({filtre_dep})
     """).fetchall()
     noms = [d[0] for d in con.description]
@@ -86,7 +94,8 @@ def lire_sirene(departements: list[str]) -> list[dict]:
         # Raison sociale d'un entrepreneur individuel = nom d'une personne : jamais affichée comme nom.
         personne = (e["cat_juridique"] or "").startswith("1")
         etablissements.append({
-            "siret": e["siret"], "siren": e["siren"], "naf": e["naf"], "categorie": CATEGORIES[e["naf"]],
+            "siret": e["siret"], "siren": e["siren"], "naf": e["naf"],
+            "categorie": ("agence_individuel" if personne else "agence_societe") if cible == "agence" else CATEGORIES[e["naf"]],
             "nom": e["enseigne"] or (None if personne else e["raison_sociale"]),
             "raison_sociale": None if personne else e["raison_sociale"],
             "adresse": e["adresse"], "code_postal": e["code_postal"], "commune": e["commune"],
@@ -196,7 +205,11 @@ def main():
     apercu = os.environ.get("APERCU") == "oui"
     date = maintenant()
 
-    etablissements = lire_sirene(departements)
+    cible = os.environ.get("CIBLE", "chr")
+    if cible not in ("chr", "agence"):
+        sys.exit("CIBLE : chr ou agence")
+    individuels = os.environ.get("ENTREPRENEURS") == "individuels"
+    etablissements = lire_sirene(departements, cible, individuels)
     par_cat: dict[str, int] = {}
     for e in etablissements:
         par_cat[e["categorie"]] = par_cat.get(e["categorie"], 0) + 1
@@ -251,15 +264,16 @@ def main():
     d1 = ouvrir_base()
     colonnes = ["siret", "siren", "nom", "raison_sociale", "naf", "categorie", "adresse", "code_postal",
                 "commune", "code_commune", "departement", "lat", "lon", "tranche_effectif", "date_creation",
-                "site_web", "site_source", "osm_id", "actif", "maj_sirene"]
+                "site_web", "site_source", "osm_id", "actif", "maj_sirene", "cible"]
     lignes = [(e["siret"], e["siren"], e["nom"], e["raison_sociale"], e["naf"], e["categorie"], e["adresse"],
                e["code_postal"], e["commune"], e["code_commune"], e["departement"], e["lat"], e["lon"],
                e["tranche_effectif"], e["date_creation"], e["site_web"], e["site_source"],
-               e["osm_id"], 1, date) for e in etablissements]
+               e["osm_id"], 1, date, cible) for e in etablissements]
     # Un site trouvé autrement (liste, saisie) n'est jamais remplacé par celui d'OSM / DATAtourisme.
     d1.inserer("etablissements", colonnes, lignes, """ON CONFLICT (siret) DO UPDATE SET
         nom = excluded.nom, raison_sociale = excluded.raison_sociale, naf = excluded.naf,
-        categorie = excluded.categorie, adresse = excluded.adresse, code_postal = excluded.code_postal,
+        categorie = CASE WHEN etablissements.categorie LIKE 'agence%\\_fonds' ESCAPE '\\'
+                         THEN excluded.categorie || '_fonds' ELSE excluded.categorie END, adresse = excluded.adresse, code_postal = excluded.code_postal,
         commune = excluded.commune, code_commune = excluded.code_commune, departement = excluded.departement,
         lat = excluded.lat, lon = excluded.lon, tranche_effectif = excluded.tranche_effectif,
         site_web = CASE WHEN excluded.site_web IS NOT NULL
@@ -277,8 +291,11 @@ def main():
     # Fermés ou sortis du périmètre depuis le dernier import de ces départements.
     deps = ", ".join(f"'{d}'" for d in departements)
     # Les fiches sans SIRET (« ext: », liste importée) ne viennent pas de SIRENE : jamais désactivées ici.
+    # (chaque cible, et pour les agences chaque groupe, a son propre passage : l'un ne ferme pas l'autre)
+    portee = ("AND cible = 'agence' AND categorie LIKE 'agence\\_" + ("individuel" if individuels else "societe") + "%' ESCAPE '\\'"
+              if cible == "agence" else "AND cible = 'chr'")
     d1.requete(f"UPDATE etablissements SET actif = 0 WHERE departement IN ({deps}) AND maj_sirene < ? AND actif = 1 "
-               "AND siret NOT LIKE 'ext:%'",
+               f"AND siret NOT LIKE 'ext:%' {portee}",
                [date])
     resume["lignes_ecrites"] = d1.lignes_ecrites
     d1.journal("import_etablissements", resume)
