@@ -18,6 +18,16 @@ on:
       regions_datatourisme:
         description: Régions DATAtourisme (bre, pdl, ara, cvl, occ…), séparées par des virgules, ou « toutes »
         default: bre
+      cible:
+        description: Établissements CHR, ou agences immobilières (NAF 68.31Z ; SIRENE seulement)
+        type: choice
+        options: ["chr", "agence"]
+        default: "chr"
+      entrepreneurs:
+        description: Agences seulement. Sociétés d'abord, entrepreneurs individuels dans un passage à part
+        type: choice
+        options: ["societes", "individuels"]
+        default: "societes"
       liste_seulement:
         description: Seulement rattacher les listes externes (sans réimporter les établissements)
         type: choice
@@ -41,6 +51,8 @@ jobs:
       contents: read
     env:
       DEPARTEMENTS: ${{ inputs.departements }}
+      CIBLE: ${{ inputs.cible }}
+      ENTREPRENEURS: ${{ inputs.entrepreneurs }}
       APERCU: ${{ inputs.ecrire == 'oui' && 'non' || 'oui' }}
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID || secrets.R2_ACCOUNT_ID }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -106,7 +118,7 @@ jobs:
           ls -l donnees
 
       - name: OpenStreetMap (Geofabrik), lieux CHR seulement
-        if: ${{ inputs.liste_seulement != 'oui' }}
+        if: ${{ inputs.liste_seulement != 'oui' && inputs.cible != 'agence' }}
         run: |
           fichiers=""
           IFS=',' read -ra regions <<< "${{ inputs.regions_osm }}"
@@ -126,7 +138,7 @@ jobs:
           echo "OSM_PBF=${fichiers#,}" >> "$GITHUB_ENV"
 
       - name: DATAtourisme (fichiers régionaux publiés chaque jour sur data.gouv.fr)
-        if: ${{ inputs.liste_seulement != 'oui' }}
+        if: ${{ inputs.liste_seulement != 'oui' && inputs.cible != 'agence' }}
         run: |
           curl -fsS --retry 6 --retry-all-errors --retry-delay 10 -o datatourisme.json \
             "https://www.data.gouv.fr/api/1/datasets/5b598be088ee387c0c353714/"

@@ -41,7 +41,9 @@ NOMS_VAGUES = {"restaurant", "hotel", "bar", "cafe", "brasserie", "pizzeria", "c
                "traiteur", "boulangerie", "kebab", "tacos", "burger", "sushi", "pizza", "bistrot", "bistro",
                "auberge", "relais", "grill", "wok", "buffet", "cantine", "resto", "food", "lounge"}
 PREFIXES = {"restaurant": ["restaurant", "resto"], "restauration_rapide": ["restaurant"],
-            "cafeteria": ["restaurant"], "bar": ["bar"], "hotel": ["hotel"], "traiteur": ["traiteur"]}
+            "cafeteria": ["restaurant"], "bar": ["bar"], "hotel": ["hotel"], "traiteur": ["traiteur"],
+            **{c: ["immobilier", "agence"] for c in ("agence_societe", "agence_societe_fonds", "agence_individuel",
+                                                      "agence_individuel_fonds")}}
 BRETAGNE = {"22", "29", "35", "56", "44"}
 MOTS_RUE = {"rue", "avenue", "av", "boulevard", "bd", "place", "pl", "chemin", "route", "rte", "allee", "impasse",
             "quai", "cours", "square", "passage", "faubourg", "fbg", "lieu", "dit", "zone", "za", "zi", "zac",

@@ -36,6 +36,10 @@ AGENT = "FranceRestoBot/1.0 (+https://franceresto.net/contact ; lecture des page
 PAGES_UTILES = re.compile(
     r"contact|mention|legal|l[eé]gales|reserv|r[eé]sa|privati|recrut|emploi|job|a-propos|apropos|"
     r"about|qui-sommes|infos?-pratiques|acces|nous-trouver|equipe|traiteur|evenement", re.I)
+# Agences immobilières : pages où une agence présente son activité de fonds de commerce, et mots qui la signalent
+PAGES_AGENCE = re.compile(r"fonds|cession|commerce|entreprise|transaction|professionnel|murs|bail", re.I)
+RE_FONDS = re.compile(r"fonds?\s+de\s+commerce|cessions?\s+(?:de\s+|d['’])?(?:fonds|commerce|entreprise)|vente\s+de\s+fonds|"
+                      r"murs\s+commerciaux|droit\s+au\s+bail", re.I)
 _SEP = r"(?:\.|\s*(?:\[dot\]|\(dot\)|\[point\]|\(point\))\s*)"
 RE_TEXTE = re.compile(
     r"[a-z0-9._%+'-]+(?:@|\s*(?:\[at\]|\(at\)|\{at\})\s*|\s+arobase\s+)[a-z0-9-]+(?:" + _SEP + r"[a-z0-9-]+)+", re.I)
@@ -128,7 +132,8 @@ async def robots(client: httpx.AsyncClient, url: str) -> RobotFileParser:
 
 async def lire_site(client: httpx.AsyncClient, etab: dict) -> dict:
     site = etab["site_web"]
-    resultat = {"siret": etab["siret"], "emails": {}, "statut": "sans_email",
+    agence = (etab.get("categorie") or "").startswith("agence_")
+    resultat = {"siret": etab["siret"], "emails": {}, "statut": "sans_email", "fonds": False,
                 "noms": (etab.get("nom"), etab.get("raison_sociale"))}
     rp = await robots(client, site)
     if not rp.can_fetch(AGENT, site):
@@ -147,17 +152,18 @@ async def lire_site(client: httpx.AsyncClient, etab: dict) -> dict:
             continue
         if cible in vus or domaine_de(cible) != domaine or not cible.startswith("http"):
             continue
-        if PAGES_UTILES.search(urlparse(cible).path + " " + lien):
+        if PAGES_UTILES.search(urlparse(cible).path + " " + lien) or (agence and PAGES_AGENCE.search(urlparse(cible).path)):
             vus.add(cible)
             a_lire.append(cible)
     pages = [(url_finale, page)]
-    for cible in a_lire[:4]:
+    for cible in a_lire[:8 if agence else 4]:
         if not rp.can_fetch(AGENT, cible):
             continue
         await asyncio.sleep(DELAI_PAGE)
         contenu, url = await lire(client, cible)
         if contenu:
             pages.append((url, contenu))
+    resultat["fonds"] = agence and any(RE_FONDS.search(c) for _, c in pages)
     for url, contenu in pages:
         for email in extraire(contenu):
             dom = email.split("@")[1]
@@ -214,7 +220,7 @@ async def principal():
     d1 = ouvrir_base()
     marques = ",".join("?" * len(departements))
     etabs = d1.requete(
-        f"""SELECT siret, site_web, nom, raison_sociale FROM etablissements
+        f"""SELECT siret, site_web, nom, raison_sociale, categorie FROM etablissements
             WHERE actif = 1 AND site_web IS NOT NULL AND departement IN ({marques})
               AND (site_lu_le IS NULL OR site_lu_le < datetime('now', '-90 days'))
             ORDER BY site_lu_le IS NOT NULL, site_lu_le LIMIT ?""", departements + [limite])
@@ -265,6 +271,12 @@ async def principal():
             lot = sirets[i:i + 90]
             d1.requete(f"UPDATE etablissements SET site_lu_le = ?, site_statut = ? WHERE siret IN ({','.join('?' * len(lot))})",
                        [date, statut] + lot)
+    # Agences dont le site parle de fonds de commerce : catégorie « …_fonds » (ciblable dans une campagne)
+    fonds = [r["siret"] for r in resultats if r.get("fonds")]
+    for i in range(0, len(fonds), 90):
+        lot = fonds[i:i + 90]
+        d1.requete(f"UPDATE etablissements SET categorie = categorie || '_fonds' WHERE siret IN ({','.join('?' * len(lot))}) "
+                   "AND categorie LIKE 'agence\\_%' ESCAPE '\\' AND categorie NOT LIKE '%\\_fonds' ESCAPE '\\'", lot)
     # Adresses OSM encore à vérifier : même contrôle du domaine.
     restants = d1.requete("SELECT email FROM emails WHERE statut = 'a_verifier' LIMIT 2000")
     if restants:
@@ -280,7 +292,7 @@ async def principal():
         "sites_lus": len(resultats), "restants": len(etabs) - len(resultats),
         "par_statut": {s: sum(1 for r in resultats if r["statut"] == s)
                        for s in ("ok", "sans_email", "injoignable", "interdit_robots")},
-        "emails_trouves": len(nouveaux),
+        "emails_trouves": len(nouveaux), "agences_fonds_commerce": len(fonds),
         "emails_generiques": sum(1 for e in emails if e[2] == "generique"),
         "domaines_invalides": sum(1 for v in valides.values() if v is False),
         "domaines_sans_reponse": sum(1 for v in valides.values() if v is None),
