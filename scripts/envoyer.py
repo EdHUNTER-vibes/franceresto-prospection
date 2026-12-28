@@ -53,6 +53,7 @@ PLAGES_DEFAUT = {
     "annuaire": [{"jours": [1, 2, 3, 4, 5], "debut": "09:00", "fin": "12:00"},
                  {"jours": [1, 2, 3, 4, 5], "debut": "14:00", "fin": "17:30"}],
 }
+PLAGES_DEFAUT["agence"] = PLAGES_DEFAUT["annuaire"]  # agences immobilières : horaires de bureau comme les pros
 SPECIALITES = {
     "avocat": "avocat", "expert_comptable": "expert-comptable", "courtier_energie": "courtier en énergie",
     "architecte_interieur": "architecte d'intérieur", "agenceur_cuisine": "agenceur de cuisine",
